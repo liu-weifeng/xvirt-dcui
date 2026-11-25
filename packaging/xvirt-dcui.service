@@ -1,0 +1,22 @@
+[Unit]
+Description=xvirt Direct Console User Interface (DCUI) on tty1
+After=network-online.target ferrovirt.service
+Wants=network-online.target
+Conflicts=getty@tty1.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/xvirt-dcui --config /etc/xvirt/dcui.toml --kiosk
+StandardInput=tty
+StandardOutput=tty
+StandardError=journal
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+Restart=always
+RestartSec=2
+Environment=TERM=xterm-256color
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,19 @@
+# /etc/xvirt/dcui.toml — xvirt-dcui 配置文件示例
+
+# 底层 ferrovirt REST API 地址
+api_url = "http://127.0.0.1:8080"
+
+# 运行模式：auto（默认，调用 /api/sys/info 自动探测）| compute | management
+mode = "auto"
+
+# 主屏自动刷新周期（秒）
+refresh_secs = 5
+
+# HTTP 请求超时（秒）
+request_timeout_secs = 10
+
+# 是否跳过 HTTPS 自签名证书校验
+insecure_tls = true
+
+# 默认登录用户名
+default_username = "root"
