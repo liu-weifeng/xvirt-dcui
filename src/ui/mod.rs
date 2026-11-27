@@ -47,9 +47,9 @@ fn render_header(frame: &mut Frame, area: Rect, app: &App) {
         app.mode.badge(),
         mock_tag
     );
-    let pad = area
-        .width
-        .saturating_sub((left.len() + now.len() + 1) as u16) as usize;
+    let pad = (area.width as usize)
+        .saturating_sub(left.len() + now.len() + 1)
+        .max(1);
     let bar = format!("{left}{}{now} ", " ".repeat(pad));
     frame.render_widget(Paragraph::new(bar).style(theme::header_bar()), area);
 }
@@ -72,7 +72,7 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &App) {
             Line::from(spans)
         }
         Screen::CustomizationMenu => Line::from(vec![
-            Span::styled(" <↑/↓> ", theme::key_hint()),
+            Span::styled(" <Up/Down> ", theme::key_hint()),
             Span::styled("Select   ", theme::footer_bar()),
             Span::styled("<Enter> ", theme::key_hint()),
             Span::styled("Open   ", theme::footer_bar()),
@@ -82,7 +82,7 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &App) {
             Span::styled("Log Out / Back", theme::footer_bar()),
         ]),
         Screen::SubPage(_) => Line::from(vec![
-            Span::styled(" <Tab/↑/↓> ", theme::key_hint()),
+            Span::styled(" <Tab/Up/Down> ", theme::key_hint()),
             Span::styled("Navigate   ", theme::footer_bar()),
             Span::styled("<Enter> ", theme::key_hint()),
             Span::styled("Apply / Action   ", theme::footer_bar()),

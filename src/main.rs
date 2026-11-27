@@ -117,4 +117,110 @@ mod tests {
         assert_eq!(NodeMode::from_role_str("compute"), NodeMode::Compute);
         assert_eq!(NodeMode::from_role_str("standalone"), NodeMode::Compute);
     }
+
+    #[test]
+    fn ui_renders_english_ascii_only_and_narrow_sidebar() {
+        use crate::app::menu::MenuAction;
+        use crate::app::Screen;
+        use ratatui::backend::TestBackend;
+
+        let test_cfg = AppConfig {
+            api_url: "http://127.0.0.1:8080".into(),
+            mode_override: None,
+            mock: true,
+            kiosk: false,
+            refresh_secs: 5,
+            request_timeout_secs: 10,
+            insecure_tls: true,
+            default_username: "root".into(),
+        };
+
+        for mode in [NodeMode::Compute, NodeMode::Management] {
+            let backend = MockBackend::new(mode);
+            let mut app = App::new(test_cfg.clone(), mode, &backend);
+
+            let side_w_140 = ui::menu_screen::sidebar_width(138, &app);
+            assert!(side_w_140 <= 34, "sidebar too wide on 140-col screen: {side_w_140}");
+            let side_w_80 = ui::menu_screen::sidebar_width(78, &app);
+            assert!(side_w_80 <= 34, "sidebar too wide on 80-col screen: {side_w_80}");
+
+            let screens = [
+                Screen::MainStatus,
+                Screen::CustomizationMenu,
+                Screen::SubPage(MenuAction::ViewSupportInfo),
+            ];
+            for (w, h) in [(120u16, 32u16), (80u16, 24u16)] {
+                for screen in &screens {
+                    app.screen = screen.clone();
+                    let tb = TestBackend::new(w, h);
+                    let mut term = Terminal::new(tb).unwrap();
+                    term.draw(|f| ui::draw(f, &app)).unwrap();
+
+                    let buf = term.backend().buffer();
+                    for cell in buf.content() {
+                        for ch in cell.symbol().chars() {
+                            let is_ascii = ch.is_ascii();
+                            let is_box_drawing = ('\u{2500}'..='\u{257F}').contains(&ch);
+                            assert!(
+                                is_ascii || is_box_drawing,
+                                "unexpected non-ASCII glyph {:?} (U+{:04X}) in {:?}/{:?}",
+                                ch,
+                                ch as u32,
+                                mode,
+                                screen
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn parses_real_ip_json_and_ferrovirt_internal_ports_dhcp() {
+        use crate::api::client::{parse_local_ip_json, FerrovirtClient};
+
+        let addr_json = r#"[
+          {"ifname":"lo","flags":["LOOPBACK","UP","LOWER_UP"],"operstate":"UNKNOWN","address":"00:00:00:00:00:00",
+           "addr_info":[{"family":"inet","local":"127.0.0.1","prefixlen":8}]},
+          {"ifname":"br-ex","flags":["BROADCAST","MULTICAST","UP","LOWER_UP"],"operstate":"UNKNOWN","address":"d0:50:99:fe:31:70",
+           "addr_info":[{"family":"inet","local":"10.8.1.199","prefixlen":24,"scope":"global","dynamic":true}]}
+        ]"#;
+        let route_json = r#"[{"dst":"default","gateway":"10.8.1.1","dev":"br-ex","protocol":"dhcp","prefsrc":"10.8.1.199"}]"#;
+        let resolv = "nameserver 223.5.5.5\nnameserver 8.8.8.8\n";
+
+        let ports = parse_local_ip_json(addr_json, route_json, resolv);
+        assert_eq!(ports.len(), 1);
+        assert_eq!(ports[0].name, "br-ex");
+        assert_eq!(ports[0].ip, "10.8.1.199");
+        assert_eq!(ports[0].prefix, 24);
+        assert_eq!(ports[0].gateway, "10.8.1.1");
+        assert_eq!(ports[0].dns, "223.5.5.5");
+        assert!(ports[0].dhcp);
+        assert!(ports[0].link_up);
+
+        let api_json = serde_json::json!([
+            {
+                "name": "br-ex",
+                "mac": "d0:50:99:fe:31:70",
+                "operstate": "UNKNOWN",
+                "ip_addresses": [
+                    {
+                        "method": "dhcp",
+                        "ip_address": "10.8.1.199",
+                        "ipv4_prefix": 24,
+                        "gateway": "10.8.1.1",
+                        "dns": "223.5.5.5"
+                    }
+                ]
+            }
+        ]);
+        let api_ports = FerrovirtClient::parse_ports(&api_json);
+        assert_eq!(api_ports.len(), 1);
+        assert_eq!(api_ports[0].ip, "10.8.1.199");
+        assert_eq!(api_ports[0].prefix, 24);
+        assert_eq!(api_ports[0].gateway, "10.8.1.1");
+        assert_eq!(api_ports[0].dns, "223.5.5.5");
+        assert!(api_ports[0].dhcp);
+    }
 }

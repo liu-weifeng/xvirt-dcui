@@ -108,10 +108,10 @@ impl ApiBackend for MockBackend {
 
     fn login(&mut self, username: &str, password: &str) -> Result<()> {
         if username.trim().is_empty() {
-            return Err(anyhow!("用户名不能为空"));
+            return Err(anyhow!("Username cannot be empty"));
         }
         if password == "wrong" {
-            return Err(anyhow!("认证失败：密码错误"));
+            return Err(anyhow!("Authentication failed: invalid password"));
         }
         self.authed = true;
         Ok(())
@@ -287,7 +287,7 @@ impl ApiBackend for MockBackend {
                     timestamp: now,
                     unit: "xvirt-dcui".into(),
                     level: "INFO".into(),
-                    message: "Mock backend active — press F2 to explore customization menu".into(),
+                    message: "Mock backend active - press F2 to explore customization menu".into(),
                 },
             ],
             last_error: None,
@@ -296,24 +296,26 @@ impl ApiBackend for MockBackend {
 
     fn change_password(&self, old_password: &str, new_password: &str) -> Result<String> {
         if old_password.is_empty() || new_password.len() < 6 {
-            return Err(anyhow!("旧密码不能为空，新密码至少 6 位"));
+            return Err(anyhow!(
+                "Old password is required and new password must be at least 6 characters."
+            ));
         }
-        Ok("Mock: 管理员密码修改成功".into())
+        Ok("Mock: Administrator password updated.".into())
     }
 
     fn update_management_network(&self, _host_id: &str, req: &NetworkUpdateRequest) -> Result<String> {
         Ok(format!(
-            "Mock: 已提交管理口 {} 配置 ({}/{}, gw={})",
+            "Mock: Submitted management interface {} config ({}/{}, gw={})",
             req.nic, req.ip, req.prefix, req.gateway
         ))
     }
 
     fn sync_host(&self, host_id: &str) -> Result<String> {
-        Ok(format!("Mock: 已触发主机 {host_id} 同步"))
+        Ok(format!("Mock: Triggered sync for host {host_id}."))
     }
 
     fn test_management_network(&self, target: &str) -> Result<String> {
-        Ok(format!("Mock: PING {target} — 3/3 packets received, rtt avg 0.42ms"))
+        Ok(format!("Mock: PING {target} - 3/3 packets received, rtt avg 0.42ms"))
     }
 
     fn fetch_enrollment(&self) -> Result<EnrollmentInfo> {
@@ -321,18 +323,18 @@ impl ApiBackend for MockBackend {
     }
 
     fn force_unenroll(&self) -> Result<String> {
-        Ok("Mock: 已执行本地强制解除纳管".into())
+        Ok("Mock: Local force unenroll completed.".into())
     }
 
     fn ack_alert(&self, alert_uuid: &str) -> Result<String> {
-        Ok(format!("Mock: 告警 {alert_uuid} 已确认"))
+        Ok(format!("Mock: Alert {alert_uuid} acknowledged."))
     }
 
     fn power_action(&self, action: PowerAction) -> Result<String> {
         let label = match action {
-            PowerAction::Shutdown => "关机 (Shutdown)",
-            PowerAction::Reboot => "重启 (Reboot)",
+            PowerAction::Shutdown => "shutdown",
+            PowerAction::Reboot => "reboot",
         };
-        Ok(format!("Mock: 已模拟执行系统 {label}"))
+        Ok(format!("Mock: Simulated system {label}."))
     }
 }

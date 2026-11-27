@@ -97,14 +97,19 @@ impl NetworkForm {
     }
 
     pub fn to_request(&self) -> Result<NetworkUpdateRequest, String> {
-        let prefix: u8 = self
-            .prefix
-            .trim()
-            .parse()
-            .map_err(|_| "掩码前缀必须是 1-32 的整数".to_string())?;
-        if prefix == 0 || prefix > 32 {
-            return Err("掩码前缀必须在 1-32 之间".to_string());
-        }
+        let prefix: u8 = if self.dhcp && self.prefix.trim().is_empty() {
+            24
+        } else {
+            let p: u8 = self
+                .prefix
+                .trim()
+                .parse()
+                .map_err(|_| "Prefix length must be an integer between 1 and 32".to_string())?;
+            if p == 0 || p > 32 {
+                return Err("Prefix length must be between 1 and 32".to_string());
+            }
+            p
+        };
         let vlan_id = if self.vlan_id.trim().is_empty() {
             None
         } else {
@@ -112,9 +117,9 @@ impl NetworkForm {
                 .vlan_id
                 .trim()
                 .parse()
-                .map_err(|_| "VLAN ID 必须是 1-4094 的整数".to_string())?;
+                .map_err(|_| "VLAN ID must be an integer between 1 and 4094".to_string())?;
             if v == 0 || v > 4094 {
-                return Err("VLAN ID 必须在 1-4094 之间".to_string());
+                return Err("VLAN ID must be between 1 and 4094".to_string());
             }
             Some(v)
         };

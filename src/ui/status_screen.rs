@@ -3,22 +3,26 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 use ratatui::Frame;
 
+use crate::api::client::{extract_url_host, is_usable_mgmt_ip};
 use crate::app::App;
 use crate::mode::NodeMode;
 use crate::ui::theme;
 
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {
+    let hero_lines = build_hero_lines(app);
+    let hero_height = (hero_lines.len() as u16 + 2).clamp(7, 10);
+
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(10), // Top ESXi-style hero summary box
-            Constraint::Min(8),     // Role-specific live status details
-            Constraint::Length(3),  // Management URL & API connection status
+            Constraint::Length(hero_height), // Top ESXi-style hero summary box
+            Constraint::Min(8),              // Role-specific live status details
+            Constraint::Length(3),           // Management URL & API connection status
         ])
         .margin(1)
         .split(area);
 
-    render_hero(frame, chunks[0], app);
+    render_hero(frame, chunks[0], hero_lines);
     match app.mode {
         NodeMode::Compute => render_compute_details(frame, chunks[1], app),
         NodeMode::Management => render_management_details(frame, chunks[1], app),
@@ -26,7 +30,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     render_access_banner(frame, chunks[2], app);
 }
 
-fn render_hero(frame: &mut Frame, area: Rect, app: &App) {
+fn build_hero_lines(app: &App) -> Vec<Line<'static>> {
     let s = &app.snapshot.sys_info;
     let host = app.snapshot.local_host.as_ref();
     let hostname = if s.hostname.is_empty() {
@@ -41,7 +45,7 @@ fn render_hero(frame: &mut Frame, area: Rect, app: &App) {
             Span::styled(format!("v{} ({})", s.version, s.build), theme::value()),
         ]),
         Line::from(""),
-        kv("  Node Role      : ", format!("{} ({})", app.mode.badge(), app.mode.display_zh())),
+        kv("  Node Role      : ", app.mode.display_name().to_string()),
         kv("  Hostname       : ", hostname.to_string()),
     ];
 
@@ -65,19 +69,28 @@ fn render_hero(frame: &mut Frame, area: Rect, app: &App) {
         ]));
     }
 
+    lines
+}
+
+fn render_hero(frame: &mut Frame, area: Rect, lines: Vec<Line<'static>>) {
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(theme::border_style())
         .style(theme::panel_bg())
         .title(Span::styled(" System Information ", theme::label()));
 
-    frame.render_widget(Paragraph::new(lines).block(block).wrap(Wrap { trim: true }), area);
+    frame.render_widget(
+        Paragraph::new(lines).block(block).wrap(Wrap { trim: false }),
+        area,
+    );
 }
 
 fn render_compute_details(frame: &mut Frame, area: Rect, app: &App) {
+    let left_w = 48u16.min(((area.width as u32 * 44) / 100) as u16).max(30);
     let cols = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+        .constraints([Constraint::Length(left_w), Constraint::Min(28)])
+        .spacing(1)
         .split(area);
 
     // Left: Enrollment & Workload
@@ -115,14 +128,20 @@ fn render_compute_details(frame: &mut Frame, area: Rect, app: &App) {
     if let Some(p) = app.snapshot.ports.first() {
         left_lines.push(kv(
             "  Management NIC : ",
+            format!("{} ({})", p.name, if p.link_up { "UP" } else { "DOWN" }),
+        ));
+        left_lines.push(kv(
+            "  IPv4 Address   : ",
             format!(
-                "{} ({}/{}) {}",
-                p.name,
+                "{}/{} ({})",
                 p.ip,
                 p.prefix,
-                if p.link_up { "UP" } else { "DOWN" }
+                if p.dhcp { "DHCP" } else { "STATIC" },
             ),
         ));
+        if !p.gateway.is_empty() {
+            left_lines.push(kv("  Gateway        : ", p.gateway.clone()));
+        }
     }
 
     let left_block = Block::default()
@@ -130,7 +149,12 @@ fn render_compute_details(frame: &mut Frame, area: Rect, app: &App) {
         .border_style(theme::border_dim())
         .style(theme::panel_bg())
         .title(Span::styled(" Compute Node Status ", theme::label()));
-    frame.render_widget(Paragraph::new(left_lines).block(left_block), cols[0]);
+    frame.render_widget(
+        Paragraph::new(left_lines)
+            .block(left_block)
+            .wrap(Wrap { trim: false }),
+        cols[0],
+    );
 
     // Right: Core Services
     let mut svc_lines = Vec::new();
@@ -143,7 +167,7 @@ fn render_compute_details(frame: &mut Frame, area: Rect, app: &App) {
         for svc in app.snapshot.services.iter().take(6) {
             let st_style = if svc.active { theme::ok() } else { theme::err() };
             svc_lines.push(Line::from(vec![
-                Span::styled(format!("  {:<28} ", svc.name), theme::value()),
+                Span::styled(format!("  {:<26} ", svc.name), theme::value()),
                 Span::styled(svc.status.clone(), st_style),
             ]));
         }
@@ -153,13 +177,20 @@ fn render_compute_details(frame: &mut Frame, area: Rect, app: &App) {
         .border_style(theme::border_dim())
         .style(theme::panel_bg())
         .title(Span::styled(" Core Services ", theme::label()));
-    frame.render_widget(Paragraph::new(svc_lines).block(right_block), cols[1]);
+    frame.render_widget(
+        Paragraph::new(svc_lines)
+            .block(right_block)
+            .wrap(Wrap { trim: false }),
+        cols[1],
+    );
 }
 
 fn render_management_details(frame: &mut Frame, area: Rect, app: &App) {
+    let left_w = 44u16.min(((area.width as u32 * 40) / 100) as u16).max(30);
     let cols = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+        .constraints([Constraint::Length(left_w), Constraint::Min(30)])
+        .spacing(1)
         .split(area);
 
     let ov = &app.snapshot.overview;
@@ -193,7 +224,12 @@ fn render_management_details(frame: &mut Frame, area: Rect, app: &App) {
         .border_style(theme::border_dim())
         .style(theme::panel_bg())
         .title(Span::styled(" Platform Inventory ", theme::label()));
-    frame.render_widget(Paragraph::new(left_lines).block(left_block), cols[0]);
+    frame.render_widget(
+        Paragraph::new(left_lines)
+            .block(left_block)
+            .wrap(Wrap { trim: false }),
+        cols[0],
+    );
 
     let mut right_lines = Vec::new();
     if app.snapshot.health_checks.is_empty() {
@@ -205,7 +241,7 @@ fn render_management_details(frame: &mut Frame, area: Rect, app: &App) {
         for hc in app.snapshot.health_checks.iter().take(6) {
             let ok = hc.status.eq_ignore_ascii_case("ok") || hc.status.eq_ignore_ascii_case("healthy");
             right_lines.push(Line::from(vec![
-                Span::styled(format!("  {:<24} ", hc.name), theme::value()),
+                Span::styled(format!("  {:<22} ", hc.name), theme::value()),
                 Span::styled(format!("[{}] ", hc.status), if ok { theme::ok() } else { theme::err() }),
                 Span::styled(hc.detail.clone(), theme::muted()),
             ]));
@@ -216,22 +252,41 @@ fn render_management_details(frame: &mut Frame, area: Rect, app: &App) {
         .border_style(theme::border_dim())
         .style(theme::panel_bg())
         .title(Span::styled(" Health Checks ", theme::label()));
-    frame.render_widget(Paragraph::new(right_lines).block(right_block), cols[1]);
+    frame.render_widget(
+        Paragraph::new(right_lines)
+            .block(right_block)
+            .wrap(Wrap { trim: false }),
+        cols[1],
+    );
 }
 
 fn render_access_banner(frame: &mut Frame, area: Rect, app: &App) {
+    let url_host = extract_url_host(&app.config.api_url).filter(|h| is_usable_mgmt_ip(h));
     let ip = app
         .snapshot
         .ports
-        .first()
+        .iter()
         .map(|p| p.ip.as_str())
-        .filter(|s| !s.is_empty())
-        .or_else(|| app.snapshot.local_host.as_ref().map(|h| h.ip.as_str()))
-        .unwrap_or("127.0.0.1");
-    let line = Line::from(vec![
-        Span::styled("  Manage this node via browser: ", theme::muted()),
-        Span::styled(format!("https://{ip}/"), theme::label()),
-    ]);
+        .find(|s| is_usable_mgmt_ip(s))
+        .or_else(|| {
+            app.snapshot
+                .local_host
+                .as_ref()
+                .map(|h| h.ip.as_str())
+                .filter(|s| is_usable_mgmt_ip(s))
+        })
+        .or(url_host.as_deref());
+
+    let line = match ip {
+        Some(addr) => Line::from(vec![
+            Span::styled("  Manage this node via browser: ", theme::muted()),
+            Span::styled(format!("https://{addr}/"), theme::label()),
+        ]),
+        None => Line::from(vec![
+            Span::styled("  Manage this node via browser: ", theme::muted()),
+            Span::styled("(No management IP detected)", theme::muted()),
+        ]),
+    };
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(theme::border_style())

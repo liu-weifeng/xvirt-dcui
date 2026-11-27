@@ -1,3 +1,5 @@
+use std::fs;
+use std::process::Command;
 use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
@@ -35,6 +37,14 @@ impl FerrovirtClient {
 
     fn url(&self, path: &str) -> String {
         format!("{}{}", self.base_url, path)
+    }
+
+    fn is_local_endpoint(&self) -> bool {
+        let host = extract_url_host(&self.base_url);
+        matches!(
+            host.as_deref(),
+            Some("127.0.0.1" | "localhost" | "::1" | "0.0.0.0")
+        )
     }
 
     fn get_json(&self, path: &str, auth: bool) -> Result<Value> {
@@ -135,31 +145,87 @@ impl FerrovirtClient {
             .collect()
     }
 
-    fn parse_ports(v: &Value) -> Vec<InternalPort> {
+    pub(crate) fn parse_ports(v: &Value) -> Vec<InternalPort> {
         v.as_array()
             .cloned()
             .unwrap_or_default()
             .into_iter()
-            .map(|p| InternalPort {
-                name: str_field(&p, &["name", "interface", "device"]),
-                ip: str_field(&p, &["ip", "ipv4", "address"]),
-                prefix: p
-                    .get("prefix")
-                    .or_else(|| p.get("prefix_len"))
-                    .and_then(|x| x.as_u64())
-                    .unwrap_or(24) as u8,
-                gateway: str_field(&p, &["gateway"]),
-                dns: str_field(&p, &["dns"]),
-                vlan_id: p
-                    .get("vlan_id")
-                    .and_then(|x| x.as_u64())
-                    .map(|x| x as u16),
-                link_up: p
+            .map(|p| {
+                let first_ip = p
+                    .get("ip_addresses")
+                    .and_then(|x| x.as_array())
+                    .and_then(|arr| {
+                        arr.iter()
+                            .find(|e| !str_field(e, &["ip_address", "ip", "ipv4"]).is_empty())
+                            .or_else(|| arr.first())
+                    });
+
+                let ip = first_ip
+                    .map(|e| str_field(e, &["ip_address", "ip", "ipv4", "address"]))
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| str_field(&p, &["ip", "ip_address", "ipv4", "address"]));
+
+                let prefix = first_ip
+                    .and_then(|e| {
+                        e.get("ipv4_prefix")
+                            .or_else(|| e.get("prefix"))
+                            .or_else(|| e.get("prefix_len"))
+                            .and_then(|x| x.as_u64())
+                    })
+                    .or_else(|| {
+                        p.get("ipv4_prefix")
+                            .or_else(|| p.get("prefix"))
+                            .or_else(|| p.get("prefix_len"))
+                            .and_then(|x| x.as_u64())
+                    })
+                    .unwrap_or(24) as u8;
+
+                let gateway = first_ip
+                    .map(|e| str_field(e, &["gateway"]))
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| str_field(&p, &["gateway"]));
+
+                let dns = first_ip
+                    .map(|e| str_field(e, &["dns"]))
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| str_field(&p, &["dns"]));
+
+                let method = first_ip
+                    .map(|e| str_field(e, &["method", "ipv4_mode", "ip_mode", "bootproto"]))
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| {
+                        str_field(&p, &["method", "ipv4_mode", "ip_mode", "bootproto"])
+                    });
+
+                let dhcp = p
+                    .get("dhcp")
+                    .or_else(|| first_ip.and_then(|e| e.get("dhcp")))
+                    .and_then(|x| x.as_bool())
+                    .unwrap_or_else(|| {
+                        let m = method.trim().to_ascii_lowercase();
+                        m == "dhcp" || m == "auto"
+                    });
+
+                let oper = str_field(&p, &["link_state", "state", "operstate"]).to_ascii_uppercase();
+                let link_up = p
                     .get("link_up")
                     .and_then(|x| x.as_bool())
-                    .unwrap_or_else(|| str_field(&p, &["state", "operstate"]) == "UP"),
-                dhcp: p.get("dhcp").and_then(|x| x.as_bool()).unwrap_or(false),
-                mac: str_field(&p, &["mac", "mac_address"]),
+                    .unwrap_or_else(|| oper == "UP" || oper == "UNKNOWN");
+
+                InternalPort {
+                    name: str_field(&p, &["name", "interface", "device"]),
+                    ip,
+                    prefix,
+                    gateway,
+                    dns,
+                    vlan_id: p
+                        .get("vlan_id")
+                        .and_then(|x| x.as_u64())
+                        .map(|x| x as u16),
+                    link_up,
+                    dhcp,
+                    mac: str_field(&p, &["mac", "mac_address"]),
+                }
             })
             .collect()
     }
@@ -283,11 +349,11 @@ impl ApiBackend for FerrovirtClient {
         let status = resp.status();
         let body = resp.text().unwrap_or_default();
         if !status.is_success() {
-            return Err(anyhow!("认证失败 (HTTP {status}): {}", body.trim()));
+            return Err(anyhow!("Authentication failed (HTTP {status}): {}", body.trim()));
         }
         let tok = body.trim().trim_matches('"').to_string();
         if tok.is_empty() {
-            return Err(anyhow!("登录返回空 Token"));
+            return Err(anyhow!("Login returned an empty token"));
         }
         self.token = Some(tok);
         Ok(())
@@ -303,10 +369,19 @@ impl ApiBackend for FerrovirtClient {
 
     fn fetch_snapshot(&self, mode: NodeMode) -> DashboardSnapshot {
         let mut snap = DashboardSnapshot::default();
+        let local_ports = if self.is_local_endpoint() {
+            probe_local_management_ports()
+        } else {
+            Vec::new()
+        };
+        if !local_ports.is_empty() {
+            snap.ports = local_ports.clone();
+        }
+
         match self.fetch_sys_info() {
             Ok(info) => snap.sys_info = info,
             Err(e) => {
-                snap.last_error = Some(format!("无法连接 {}: {e}", self.base_url));
+                snap.last_error = Some(format!("Cannot connect to {}: {e}", self.base_url));
                 return snap;
             }
         }
@@ -317,7 +392,7 @@ impl ApiBackend for FerrovirtClient {
 
         if let Ok(hosts_val) = self.get_json("/api/vcenter/host", true) {
             snap.hosts = Self::parse_hosts(&hosts_val);
-            snap.local_host = snap.hosts.first().cloned();
+            snap.local_host = select_local_host(&snap.hosts, &snap.sys_info.hostname);
         }
 
         if let Ok(tasks_val) = self.get_json("/api/cis/tasks", true) {
@@ -330,7 +405,7 @@ impl ApiBackend for FerrovirtClient {
                     timestamp: t.created_at.clone(),
                     unit: "ferrovirt-task".into(),
                     level: if t.status == "failed" { "ERROR" } else { "INFO" }.into(),
-                    message: format!("[{}] {} — {}", t.status, t.kind, t.message),
+                    message: format!("[{}] {} - {}", t.status, t.kind, t.message),
                 })
                 .collect();
         }
@@ -341,7 +416,10 @@ impl ApiBackend for FerrovirtClient {
                     if let Ok(ports_val) =
                         self.get_json(&format!("/api/vcenter/host/{}/internal-ports", local.id), true)
                     {
-                        snap.ports = Self::parse_ports(&ports_val);
+                        let api_ports = Self::parse_ports(&ports_val);
+                        if !api_ports.is_empty() {
+                            snap.ports = merge_ports(api_ports, &local_ports);
+                        }
                     }
                     if let Ok(svc_val) =
                         self.get_json(&format!("/api/vcenter/host/{}/services", local.id), true)
@@ -422,12 +500,13 @@ impl ApiBackend for FerrovirtClient {
             })),
             true,
         )?;
-        Ok("管理员密码已修改".to_string())
+        Ok("Administrator password updated.".to_string())
     }
 
     fn update_management_network(&self, host_id: &str, req: &NetworkUpdateRequest) -> Result<String> {
         let path = format!("/api/vcenter/host/{host_id}/internal-ports/{}/ip", req.nic);
         let body = json!({
+            "method": if req.dhcp { "dhcp" } else { "static" },
             "dhcp": req.dhcp,
             "ip": req.ip,
             "prefix": req.prefix,
@@ -436,12 +515,15 @@ impl ApiBackend for FerrovirtClient {
             "vlan_id": req.vlan_id,
         });
         self.patch_json(&path, body)?;
-        Ok(format!("管理口 {} 网络配置已提交", req.nic))
+        Ok(format!(
+            "Management interface {} configuration submitted.",
+            req.nic
+        ))
     }
 
     fn sync_host(&self, host_id: &str) -> Result<String> {
         self.post_json(&format!("/api/vcenter/host/{host_id}/sync"), None, true)?;
-        Ok(format!("已触发主机 {host_id} 同步任务"))
+        Ok(format!("Triggered sync task for host {host_id}."))
     }
 
     fn test_management_network(&self, target: &str) -> Result<String> {
@@ -451,9 +533,9 @@ impl ApiBackend for FerrovirtClient {
             true,
         );
         match res {
-            Ok(v) => Ok(format!("连通性测试完成: {v}")),
+            Ok(v) => Ok(format!("Connectivity test completed: {v}")),
             Err(e) => Err(anyhow!(
-                "底层尚未提供 /api/sys/network/test 端点或调用失败: {e}"
+                "Backend /api/sys/network/test endpoint unavailable or failed: {e}"
             )),
         }
     }
@@ -472,12 +554,12 @@ impl ApiBackend for FerrovirtClient {
 
     fn force_unenroll(&self) -> Result<String> {
         self.post_json("/api/vcenter/enrollment/unenroll?force=true", None, true)?;
-        Ok("已执行本地强制解除纳管".to_string())
+        Ok("Local force unenroll completed.".to_string())
     }
 
     fn ack_alert(&self, alert_uuid: &str) -> Result<String> {
         self.post_json(&format!("/api/vcenter/alerts/{alert_uuid}/ack"), None, true)?;
-        Ok(format!("告警 {alert_uuid} 已确认"))
+        Ok(format!("Alert {alert_uuid} acknowledged."))
     }
 
     fn power_action(&self, action: PowerAction) -> Result<String> {
@@ -487,9 +569,9 @@ impl ApiBackend for FerrovirtClient {
         };
         let res = self.post_json("/api/sys/power", Some(json!({ "action": act })), true);
         match res {
-            Ok(_) => Ok(format!("已下发系统 {act} 指令")),
+            Ok(_) => Ok(format!("System {act} command dispatched.")),
             Err(e) => Err(anyhow!(
-                "底层尚未提供 /api/sys/power 端点或调用失败: {e}"
+                "Backend /api/sys/power endpoint unavailable or failed: {e}"
             )),
         }
     }
@@ -523,4 +605,281 @@ fn u32_field(v: &Value, keys: &[&str]) -> u32 {
         }
     }
     0
+}
+
+pub(crate) fn is_usable_mgmt_ip(ip: &str) -> bool {
+    let trimmed = ip.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    !matches!(trimmed, "0.0.0.0" | "::" | "::1" | "localhost") && !trimmed.starts_with("127.")
+}
+
+pub(crate) fn extract_url_host(url: &str) -> Option<String> {
+    let without_scheme = url
+        .trim()
+        .strip_prefix("http://")
+        .or_else(|| url.trim().strip_prefix("https://"))
+        .unwrap_or(url.trim());
+    let authority = without_scheme.split('/').next()?;
+    if authority.starts_with('[') {
+        authority
+            .strip_prefix('[')
+            .and_then(|s| s.split(']').next())
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+    } else {
+        authority
+            .split(':')
+            .next()
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+    }
+}
+
+fn select_local_host(hosts: &[HostSummary], hostname: &str) -> Option<HostSummary> {
+    let is_real_host = |h: &&HostSummary| {
+        h.name != "__self__" && !h.connection_state.eq_ignore_ascii_case("self")
+    };
+    if !hostname.is_empty() {
+        if let Some(h) = hosts
+            .iter()
+            .find(|h| is_real_host(h) && h.name.eq_ignore_ascii_case(hostname))
+        {
+            return Some(h.clone());
+        }
+    }
+    hosts
+        .iter()
+        .find(is_real_host)
+        .or_else(|| hosts.first())
+        .cloned()
+}
+
+fn merge_ports(api_ports: Vec<InternalPort>, local_ports: &[InternalPort]) -> Vec<InternalPort> {
+    if local_ports.is_empty() {
+        return api_ports;
+    }
+    let mut merged: Vec<InternalPort> = api_ports
+        .into_iter()
+        .map(|mut p| {
+            if let Some(lp) = local_ports.iter().find(|x| x.name == p.name) {
+                if !is_usable_mgmt_ip(&p.ip) && is_usable_mgmt_ip(&lp.ip) {
+                    p.ip = lp.ip.clone();
+                    p.prefix = lp.prefix;
+                }
+                if p.gateway.is_empty() {
+                    p.gateway = lp.gateway.clone();
+                }
+                if p.dns.is_empty() {
+                    p.dns = lp.dns.clone();
+                }
+                if p.mac.is_empty() {
+                    p.mac = lp.mac.clone();
+                }
+                if lp.dhcp {
+                    p.dhcp = true;
+                }
+            }
+            p
+        })
+        .collect();
+
+    // Prioritize the port with the default route / usable management IP first.
+    if let Some(primary_name) = local_ports.first().map(|p| p.name.as_str()) {
+        if let Some(pos) = merged.iter().position(|p| p.name == primary_name) {
+            if pos > 0 {
+                let primary = merged.remove(pos);
+                merged.insert(0, primary);
+            }
+        }
+    }
+    merged
+}
+
+fn probe_local_management_ports() -> Vec<InternalPort> {
+    let route_json = Command::new("ip")
+        .args(["-j", "-4", "route", "show", "default"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .unwrap_or_default();
+
+    let addr_json = Command::new("ip")
+        .args(["-j", "addr", "show"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .unwrap_or_default();
+
+    let resolv_conf = fs::read_to_string("/etc/resolv.conf").unwrap_or_default();
+    let mut ports = parse_local_ip_json(&addr_json, &route_json, &resolv_conf);
+    for port in &mut ports {
+        if !port.dhcp && systemd_network_uses_dhcp(&port.name) {
+            port.dhcp = true;
+        }
+    }
+    ports
+}
+
+pub(crate) fn parse_local_ip_json(
+    addr_json: &str,
+    route_json: &str,
+    resolv_conf: &str,
+) -> Vec<InternalPort> {
+    let mut default_dev = String::new();
+    let mut default_gw = String::new();
+    let mut default_proto_dhcp = false;
+
+    if let Ok(Value::Array(routes)) = serde_json::from_str::<Value>(route_json) {
+        if let Some(rt) = routes.first() {
+            default_dev = str_field(rt, &["dev"]);
+            default_gw = str_field(rt, &["gateway"]);
+            let proto = str_field(rt, &["protocol"]).to_ascii_lowercase();
+            default_proto_dhcp = proto == "dhcp";
+        }
+    }
+
+    let dns = parse_primary_dns(resolv_conf);
+
+    let Ok(Value::Array(ifaces)) = serde_json::from_str::<Value>(addr_json) else {
+        return Vec::new();
+    };
+
+    let mut ports = Vec::new();
+    for iface in ifaces {
+        let name = str_field(&iface, &["ifname"]);
+        if name.is_empty() || name == "lo" {
+            continue;
+        }
+        let flags: Vec<String> = iface
+            .get("flags")
+            .and_then(|x| x.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|f| f.as_str().map(|s| s.to_ascii_uppercase()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if flags.iter().any(|f| f == "LOOPBACK") {
+            continue;
+        }
+
+        let Some(addrs) = iface.get("addr_info").and_then(|x| x.as_array()) else {
+            continue;
+        };
+        let Some(v4) = addrs.iter().find(|a| {
+            str_field(a, &["family"]) == "inet" && is_usable_mgmt_ip(&str_field(a, &["local"]))
+        }) else {
+            continue;
+        };
+
+        let ip = str_field(v4, &["local"]);
+        let prefix = v4.get("prefixlen").and_then(|x| x.as_u64()).unwrap_or(24) as u8;
+        let is_default_iface = !default_dev.is_empty() && name == default_dev;
+        let dynamic_addr = v4.get("dynamic").and_then(|x| x.as_bool()).unwrap_or(false);
+        let dhcp = dynamic_addr || (is_default_iface && default_proto_dhcp);
+
+        let operstate = str_field(&iface, &["operstate"]).to_ascii_uppercase();
+        let has_up = flags.iter().any(|f| f == "UP");
+        let has_lower_up = flags.iter().any(|f| f == "LOWER_UP");
+        let link_up = operstate == "UP" || (has_up && has_lower_up);
+
+        let vlan_id = name
+            .rsplit_once('.')
+            .and_then(|(_, suffix)| suffix.parse::<u16>().ok())
+            .filter(|v| *v > 0 && *v <= 4094);
+
+        ports.push(InternalPort {
+            name: name.clone(),
+            ip,
+            prefix,
+            gateway: if is_default_iface {
+                default_gw.clone()
+            } else {
+                String::new()
+            },
+            dns: if is_default_iface {
+                dns.clone()
+            } else {
+                String::new()
+            },
+            vlan_id,
+            link_up,
+            dhcp,
+            mac: str_field(&iface, &["address"]),
+        });
+    }
+
+    if !default_dev.is_empty() {
+        if let Some(pos) = ports.iter().position(|p| p.name == default_dev) {
+            if pos > 0 {
+                let primary = ports.remove(pos);
+                ports.insert(0, primary);
+            }
+        }
+    }
+    ports
+}
+
+fn parse_primary_dns(resolv_conf: &str) -> String {
+    let mut fallback = String::new();
+    for line in resolv_conf.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        if parts.next() == Some("nameserver") {
+            if let Some(ns) = parts.next() {
+                if is_usable_mgmt_ip(ns) {
+                    return ns.to_string();
+                }
+                if fallback.is_empty() {
+                    fallback = ns.to_string();
+                }
+            }
+        }
+    }
+    fallback
+}
+
+fn systemd_network_uses_dhcp(ifname: &str) -> bool {
+    for dir in ["/run/systemd/network", "/etc/systemd/network"] {
+        let Ok(entries) = fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("network") {
+                continue;
+            }
+            let Ok(content) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let mut matched_iface = false;
+            let mut dhcp_enabled = false;
+            for raw_line in content.lines() {
+                let line = raw_line.trim();
+                if let Some((k, v)) = line.split_once('=') {
+                    let key = k.trim();
+                    let val = v.trim();
+                    if key == "Name" && val == ifname {
+                        matched_iface = true;
+                    } else if key == "DHCP" {
+                        let lv = val.to_ascii_lowercase();
+                        if matches!(lv.as_str(), "yes" | "ipv4" | "true") {
+                            dhcp_enabled = true;
+                        }
+                    }
+                }
+            }
+            if matched_iface && dhcp_enabled {
+                return true;
+            }
+        }
+    }
+    false
 }

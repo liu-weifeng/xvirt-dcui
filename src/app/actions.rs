@@ -98,7 +98,7 @@ fn enter_menu_action(app: &mut App, backend: &mut dyn ApiBackend, action: MenuAc
         MenuAction::RestartManagementNetwork => {
             app.modal = Some(Modal::Confirm {
                 title: "Restart Management Network".into(),
-                body: "确认重载管理网络并触发本机状态同步？\n这可能会短暂中断当前远程连接。".into(),
+                body: "Reload management network and trigger local host sync?\nThis may briefly interrupt active remote connections.".into(),
                 action: ConfirmAction::RestartManagementNetwork,
             });
         }
@@ -128,7 +128,7 @@ fn handle_subpage_key(
             KeyCode::Char('u') | KeyCode::Char('U') => {
                 app.modal = Some(Modal::Confirm {
                     title: "Force Local Unenroll".into(),
-                    body: "确认执行本地强制解除纳管？\n该操作仅清理本机纳管记录，不联系管理中心。".into(),
+                    body: "Force local unenroll from management center?\nThis only clears local enrollment state without contacting the center.".into(),
                     action: ConfirmAction::ForceUnenroll,
                 });
             }
@@ -212,7 +212,11 @@ fn handle_password_form(app: &mut App, backend: &mut dyn ApiBackend, key: KeyEve
         }
         KeyCode::Enter => {
             if app.password_form.new_password != app.password_form.confirm_password {
-                app.show_notice("Password Mismatch", "两次输入的新密码不一致。", true);
+                app.show_notice(
+                    "Password Mismatch",
+                    "New password and confirmation do not match.",
+                    true,
+                );
                 return;
             }
             match backend.change_password(
@@ -296,12 +300,13 @@ fn handle_net_test_form(app: &mut App, backend: &mut dyn ApiBackend, key: KeyEve
         KeyCode::Enter => {
             let target = app.net_test_form.target.trim().to_string();
             if target.is_empty() {
-                app.net_test_form.last_result = Some("请输入目标 IP 或主机名".into());
+                app.net_test_form.last_result =
+                    Some("Please enter a target IP address or hostname.".into());
                 return;
             }
             match backend.test_management_network(&target) {
                 Ok(msg) => app.net_test_form.last_result = Some(msg),
-                Err(e) => app.net_test_form.last_result = Some(format!("测试失败: {e}")),
+                Err(e) => app.net_test_form.last_result = Some(format!("Test failed: {e}")),
             }
         }
         _ => {}

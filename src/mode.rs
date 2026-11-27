@@ -24,10 +24,10 @@ impl NodeMode {
         }
     }
 
-    pub fn display_zh(self) -> &'static str {
+    pub fn display_name(self) -> &'static str {
         match self {
-            Self::Compute => "纯计算节点",
-            Self::Management => "纯管理节点",
+            Self::Compute => "Compute Node",
+            Self::Management => "Management Node",
         }
     }
 }

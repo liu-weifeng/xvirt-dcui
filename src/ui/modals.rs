@@ -20,7 +20,7 @@ pub fn render(frame: &mut Frame, area: Rect, modal: &Modal) {
 }
 
 fn render_auth(frame: &mut Frame, area: Rect, form: &AuthForm) {
-    let popup = centered_rect(56, 12, area);
+    let popup = centered_rect(64, 12, area);
     frame.render_widget(Clear, popup);
 
     let mask = "*".repeat(form.password.chars().count());
@@ -93,13 +93,14 @@ fn render_power(frame: &mut Frame, area: Rect) {
 }
 
 fn render_confirm(frame: &mut Frame, area: Rect, title: &str, body: &str) {
-    let popup = centered_rect(60, 10, area);
+    let popup = centered_rect(64, 10, area);
     frame.render_widget(Clear, popup);
 
-    let mut lines: Vec<Line> = body
-        .lines()
-        .map(|l| Line::from(Span::styled(format!("  {l}"), theme::value())))
-        .collect();
+    let mut lines = vec![Line::from("")];
+    lines.extend(
+        body.lines()
+            .map(|l| Line::from(Span::styled(format!("  {l}"), theme::value()))),
+    );
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
         "  <Enter> / Y Confirm     <Esc> / N Cancel",

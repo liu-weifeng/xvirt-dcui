@@ -7,37 +7,83 @@ use crate::app::menu::MenuAction;
 use crate::app::App;
 use crate::ui::theme;
 
-pub fn render_menu(frame: &mut Frame, area: Rect, app: &App) {
-    let cols = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(46), Constraint::Percentage(54)])
-        .margin(1)
-        .split(area);
+pub(crate) fn sidebar_width(inner_width: u16, app: &App) -> u16 {
+    let longest = app
+        .menu_items
+        .iter()
+        .map(|m| m.title.len() as u16)
+        .max()
+        .unwrap_or(24);
+    // 2 border cols + 2 highlight symbol cols ("> ") = longest + 4 (32 cols for 28-char title)
+    let ideal = longest.saturating_add(4);
+    if inner_width >= 90 {
+        let pct_cap = ((inner_width as u32 * 36) / 100) as u16;
+        ideal.min(34).min(pct_cap.max(28))
+    } else {
+        ideal.min(inner_width.saturating_sub(28).max(22))
+    }
+}
 
+fn render_sidebar(frame: &mut Frame, area: Rect, app: &App, focused: bool) {
     let items: Vec<ListItem> = app
         .menu_items
         .iter()
-        .map(|m| ListItem::new(format!("  {}", m.title)))
+        .map(|m| ListItem::new(m.title))
         .collect();
+
+    let border = if focused {
+        theme::border_style()
+    } else {
+        theme::border_dim()
+    };
+    let highlight = if focused {
+        theme::selected()
+    } else {
+        theme::label()
+    };
 
     let list = List::new(items)
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .border_style(theme::border_style())
+                .border_style(border)
                 .style(theme::panel_bg())
                 .title(Span::styled(" System Customization ", theme::label())),
         )
-        .highlight_style(theme::selected());
+        .highlight_symbol("> ")
+        .highlight_style(highlight);
 
     let mut state = ListState::default();
     state.select(Some(app.menu_index));
-    frame.render_stateful_widget(list, cols[0], &mut state);
+    frame.render_stateful_widget(list, area, &mut state);
+}
+
+pub fn render_menu(frame: &mut Frame, area: Rect, app: &App) {
+    let inner = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(5)])
+        .margin(1)
+        .split(area)[0];
+
+    let side_w = sidebar_width(inner.width, app);
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Length(side_w), Constraint::Min(24)])
+        .spacing(1)
+        .split(inner);
+
+    render_sidebar(frame, cols[0], app, true);
 
     let right_lines = if let Some(sel) = app.selected_menu() {
+        let divider_len = cols[1].width.saturating_sub(6).min(56) as usize;
         vec![
+            Line::from(""),
             Line::from(Span::styled(format!("  {}", sel.title), theme::label())),
             Line::from(Span::styled(format!("  {}", sel.subtitle), theme::muted())),
+            Line::from(Span::styled(
+                format!("  {}", "-".repeat(divider_len)),
+                theme::muted(),
+            )),
             Line::from(""),
             Line::from(Span::styled(format!("  {}", sel.description), theme::value())),
             Line::from(""),
@@ -69,20 +115,33 @@ pub fn render_subpage(frame: &mut Frame, area: Rect, app: &App, action: MenuActi
         .margin(1)
         .split(area)[0];
 
+    let content_area = if inner.width >= 96 {
+        let side_w = sidebar_width(inner.width, app);
+        let cols = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Length(side_w), Constraint::Min(40)])
+            .spacing(1)
+            .split(inner);
+        render_sidebar(frame, cols[0], app, false);
+        cols[1]
+    } else {
+        inner
+    };
+
     match action {
-        MenuAction::ConfigurePassword => render_password(frame, inner, app),
-        MenuAction::ConfigureManagementNetwork => render_network(frame, inner, app),
-        MenuAction::TestManagementNetwork => render_net_test(frame, inner, app),
-        MenuAction::ConfigureEnrollment => render_enrollment(frame, inner, app),
+        MenuAction::ConfigurePassword => render_password(frame, content_area, app),
+        MenuAction::ConfigureManagementNetwork => render_network(frame, content_area, app),
+        MenuAction::TestManagementNetwork => render_net_test(frame, content_area, app),
+        MenuAction::ConfigureEnrollment => render_enrollment(frame, content_area, app),
         MenuAction::TroubleshootingServices | MenuAction::ManagementServices => {
-            render_services(frame, inner, app)
+            render_services(frame, content_area, app)
         }
-        MenuAction::ClusterHostsOverview => render_hosts(frame, inner, app),
-        MenuAction::AlertsAndHealth => render_alerts_health(frame, inner, app),
-        MenuAction::SessionsAndLicense => render_sessions_license(frame, inner, app),
-        MenuAction::RecentTasks => render_tasks(frame, inner, app),
-        MenuAction::ViewSystemLogs => render_logs(frame, inner, app),
-        MenuAction::ViewSupportInfo => render_support(frame, inner, app),
+        MenuAction::ClusterHostsOverview => render_hosts(frame, content_area, app),
+        MenuAction::AlertsAndHealth => render_alerts_health(frame, content_area, app),
+        MenuAction::SessionsAndLicense => render_sessions_license(frame, content_area, app),
+        MenuAction::RecentTasks => render_tasks(frame, content_area, app),
+        MenuAction::ViewSystemLogs => render_logs(frame, content_area, app),
+        MenuAction::ViewSupportInfo => render_support(frame, content_area, app),
         MenuAction::RestartManagementNetwork => {}
     }
 }
@@ -97,7 +156,7 @@ fn render_password(frame: &mut Frame, area: Rect, app: &App) {
         field_line("  Confirm Password : ", &mask(&f.confirm_password), f.active_field == 2),
         Line::from(""),
         Line::from(Span::styled(
-            "  <Tab>/<↑↓> Switch Field   <Enter> Submit   <Esc> Cancel",
+            "  <Tab/Up/Down> Switch Field   <Enter> Submit   <Esc> Cancel",
             theme::muted(),
         )),
     ];
@@ -126,7 +185,7 @@ fn render_network(frame: &mut Frame, area: Rect, app: &App) {
         field_line("  VLAN ID (opt)    : ", &f.vlan_id, f.active_field == 5),
         Line::from(""),
         Line::from(Span::styled(
-            "  <Tab>/<↑↓> Next Field   <Enter> Apply via REST API   <Esc> Back",
+            "  <Tab/Up/Down> Next Field   <Enter> Apply via REST API   <Esc> Back",
             theme::muted(),
         )),
     ];
@@ -193,7 +252,10 @@ fn render_enrollment(frame: &mut Frame, area: Rect, app: &App) {
         .border_style(theme::border_style())
         .style(theme::panel_bg())
         .title(Span::styled(" Management Center Enrollment ", theme::label()));
-    frame.render_widget(Paragraph::new(lines).block(block), area);
+    frame.render_widget(
+        Paragraph::new(lines).block(block).wrap(Wrap { trim: false }),
+        area,
+    );
 }
 
 fn render_services(frame: &mut Frame, area: Rect, app: &App) {
@@ -213,7 +275,10 @@ fn render_services(frame: &mut Frame, area: Rect, app: &App) {
         .border_style(theme::border_style())
         .style(theme::panel_bg())
         .title(Span::styled(" Services Status ", theme::label()));
-    frame.render_widget(Paragraph::new(lines).block(block), area);
+    frame.render_widget(
+        Paragraph::new(lines).block(block).wrap(Wrap { trim: false }),
+        area,
+    );
 }
 
 fn render_hosts(frame: &mut Frame, area: Rect, app: &App) {
@@ -321,7 +386,7 @@ fn render_sessions_license(frame: &mut Frame, area: Rect, app: &App) {
     ];
     for s in &app.snapshot.sessions {
         lines.push(Line::from(Span::styled(
-            format!("    {} ({}) — {}", s.username, s.auth_type, s.created_at),
+            format!("    {} ({}) - {}", s.username, s.auth_type, s.created_at),
             theme::value(),
         )));
     }
@@ -330,7 +395,10 @@ fn render_sessions_license(frame: &mut Frame, area: Rect, app: &App) {
         .border_style(theme::border_style())
         .style(theme::panel_bg())
         .title(Span::styled(" Sessions & License ", theme::label()));
-    frame.render_widget(Paragraph::new(lines).block(block), area);
+    frame.render_widget(
+        Paragraph::new(lines).block(block).wrap(Wrap { trim: false }),
+        area,
+    );
 }
 
 fn render_tasks(frame: &mut Frame, area: Rect, app: &App) {
@@ -389,7 +457,7 @@ fn render_support(frame: &mut Frame, area: Rect, app: &App) {
         Line::from(""),
         kv("  Product        : ", "FerroStack / xvirt".into()),
         kv("  DCUI Version   : ", env!("CARGO_PKG_VERSION").into()),
-        kv("  Node Mode      : ", format!("{} ({})", app.mode.badge(), app.mode.display_zh())),
+        kv("  Node Mode      : ", app.mode.display_name().into()),
         kv("  Hostname       : ", s.hostname.clone()),
         kv("  Backend Role   : ", s.role.clone()),
         kv("  Backend Ver    : ", format!("{} ({})", s.version, s.build)),
@@ -401,7 +469,10 @@ fn render_support(frame: &mut Frame, area: Rect, app: &App) {
         .border_style(theme::border_style())
         .style(theme::panel_bg())
         .title(Span::styled(" Support Information ", theme::label()));
-    frame.render_widget(Paragraph::new(lines).block(block), area);
+    frame.render_widget(
+        Paragraph::new(lines).block(block).wrap(Wrap { trim: false }),
+        area,
+    );
 }
 
 fn field_line<'a>(label_txt: &'a str, val: &str, focused: bool) -> Line<'a> {
