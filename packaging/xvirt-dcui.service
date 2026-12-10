@@ -3,9 +3,13 @@ Description=xvirt Direct Console User Interface (DCUI) on tty1
 After=network-online.target ferrovirt.service
 Wants=network-online.target
 Conflicts=getty@tty1.service
+OnFailure=getty@tty1.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=simple
+Slice=virt.slice
 ExecStart=/usr/local/bin/xvirt-dcui --config /etc/xvirt/dcui.toml --kiosk
 StandardInput=tty
 StandardOutput=tty

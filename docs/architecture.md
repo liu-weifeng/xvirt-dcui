@@ -65,3 +65,13 @@ src/
 | 会话与授权 | `GET /api/vcenter/sessions`、`GET /api/vcenter/license` | 已对接 |
 | 系统设置 | `GET /api/vcenter/settings` | 已对接 |
 | 管理节点自身网络/电源/日志 | 预留 `PATCH /api/sys/network`、`POST /api/sys/power`、`GET /api/sys/logs` | 框架已预留 trait 方法，待后端补齐端点 |
+
+## 4. 部署运行环境与容错边界
+
+- **systemd 服务单元**（`packaging/xvirt-dcui.service`）：
+  - 以 `root` 身份在物理主控终端 `/dev/tty1` 上运行（`ExecStart=/usr/local/bin/xvirt-dcui --config /etc/xvirt/dcui.toml --kiosk`），归属 `Slice=virt.slice`；
+  - 通过 `Conflicts=getty@tty1.service` 与标准 `getty@tty1` 互斥（无需将 `getty@tty1.service` 软链屏蔽至 `/dev/null`）；
+  - 配置 `Restart=always`、`StartLimitIntervalSec=60`、`StartLimitBurst=5` 与 `OnFailure=getty@tty1.service`：当进程连续异常退出触发启动限流时，自动降级拉起 `getty@tty1.service`，确保本机物理控制台始终保留紧急登录入口。
+- **配置文件与容错**（`/etc/xvirt/dcui.toml`，模板见 `packaging/dcui.toml.example`）：
+  - 支持配置 `api_url`、`mode`（`auto` / `compute` / `management`）、`refresh_secs`、`request_timeout_secs`、`insecure_tls` 与 `default_username`，可被环境变量（`XVIRT_API_URL`、`XVIRT_DCUI_MODE`）及 CLI 参数覆盖；
+  - 在 `--kiosk` 生产模式下，若 `/etc/xvirt/dcui.toml` 读取失败、TOML 语法损坏或 `mode` 值非法，进程向 `stderr`（systemd journal）输出告警并自动回退至安全默认配置（`http://127.0.0.1:8080`、`mode = "auto"`），避免因配置损坏陷入无限重启循环。

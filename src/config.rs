@@ -65,10 +65,21 @@ pub struct AppConfig {
 impl AppConfig {
     pub fn load(args: &CliArgs) -> Result<Self> {
         let file_cfg = if args.config.exists() {
-            let raw = fs::read_to_string(&args.config)
-                .with_context(|| format!("failed to read {}", args.config.display()))?;
-            toml::from_str::<FileConfig>(&raw)
-                .with_context(|| format!("invalid TOML in {}", args.config.display()))?
+            match fs::read_to_string(&args.config)
+                .with_context(|| format!("failed to read {}", args.config.display()))
+                .and_then(|raw| {
+                    toml::from_str::<FileConfig>(&raw)
+                        .with_context(|| format!("invalid TOML in {}", args.config.display()))
+                }) {
+                Ok(cfg) => cfg,
+                Err(err) if args.kiosk => {
+                    eprintln!(
+                        "xvirt-dcui: warning: {err:#}; falling back to default configuration in --kiosk mode"
+                    );
+                    FileConfig::default()
+                }
+                Err(err) => return Err(err),
+            }
         } else {
             FileConfig::default()
         };
@@ -82,6 +93,12 @@ impl AppConfig {
             "" | "auto" => None,
             "compute" | "standalone" => Some(NodeMode::Compute),
             "management" | "mgmt" | "center" => Some(NodeMode::Management),
+            other if args.kiosk => {
+                eprintln!(
+                    "xvirt-dcui: warning: unsupported mode '{other}' (expected auto|compute|management); falling back to auto in --kiosk mode"
+                );
+                None
+            }
             other => anyhow::bail!("unsupported mode '{other}' (expected auto|compute|management)"),
         };
 
@@ -101,5 +118,67 @@ impl AppConfig {
                 .default_username
                 .unwrap_or_else(|| "root".to_string()),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    fn temp_config_path(tag: &str) -> PathBuf {
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "xvirt-dcui-test-{tag}-{}-{seq}.toml",
+            std::process::id()
+        ))
+    }
+
+    fn base_args(config: PathBuf, kiosk: bool) -> CliArgs {
+        CliArgs {
+            config,
+            api_url: None,
+            mode: None,
+            mock: false,
+            kiosk,
+            refresh_secs: None,
+        }
+    }
+
+    #[test]
+    fn kiosk_mode_falls_back_to_defaults_on_corrupt_toml() {
+        let path = temp_config_path("corrupt-kiosk");
+        fs::write(&path, "api_url = [broken toml\n").expect("write corrupt toml");
+        let cfg = AppConfig::load(&base_args(path.clone(), true))
+            .expect("kiosk mode must fall back instead of exiting");
+        let _ = fs::remove_file(&path);
+
+        assert_eq!(cfg.api_url, "http://127.0.0.1:8080");
+        assert!(cfg.mode_override.is_none());
+        assert_eq!(cfg.refresh_secs, 5);
+        assert!(cfg.kiosk);
+    }
+
+    #[test]
+    fn kiosk_mode_falls_back_to_auto_on_invalid_mode() {
+        let path = temp_config_path("badmode-kiosk");
+        fs::write(&path, "mode = \"bogus_mode\"\n").expect("write bad mode toml");
+        let cfg = AppConfig::load(&base_args(path.clone(), true))
+            .expect("kiosk mode must fall back to auto on invalid mode");
+        let _ = fs::remove_file(&path);
+
+        assert!(cfg.mode_override.is_none());
+    }
+
+    #[test]
+    fn non_kiosk_mode_rejects_corrupt_toml() {
+        let path = temp_config_path("corrupt-cli");
+        fs::write(&path, "api_url = [broken toml\n").expect("write corrupt toml");
+        let res = AppConfig::load(&base_args(path.clone(), false));
+        let _ = fs::remove_file(&path);
+
+        assert!(res.is_err(), "non-kiosk CLI mode should surface TOML parse errors");
     }
 }
