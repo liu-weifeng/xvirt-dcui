@@ -33,7 +33,7 @@ fn handle_main_status_key(app: &mut App, backend: &mut dyn ApiBackend, key: KeyE
                 app.screen = Screen::CustomizationMenu;
             } else {
                 app.modal = Some(Modal::Auth(AuthForm {
-                    username: app.config.default_username.clone(),
+                    username: app.config.resolved_default_username(app.mode),
                     password: String::new(),
                     active_field: 1,
                     error: None,

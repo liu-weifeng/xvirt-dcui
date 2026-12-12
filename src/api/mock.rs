@@ -86,7 +86,7 @@ impl ApiBackend for MockBackend {
                 mgmt_ip: Some("192.168.30.50".into()),
                 mgmt_name: Some("xvirt-center".into()),
                 enrolled_at: Some("2026-11-25 08:30:00".into()),
-                enrolled_by: Some("root".into()),
+                enrolled_by: Some("admin".into()),
             })
         } else {
             None
@@ -266,8 +266,14 @@ impl ApiBackend for MockBackend {
                 },
             ],
             sessions: vec![SessionItem {
-                username: "root".into(),
-                auth_type: "pam".into(),
+                username: match mode {
+                    NodeMode::Management => "admin".into(),
+                    NodeMode::Compute => "root".into(),
+                },
+                auth_type: match mode {
+                    NodeMode::Management => "internal".into(),
+                    NodeMode::Compute => "pam".into(),
+                },
                 created_at: now.clone(),
             }],
             license: LicenseInfo {

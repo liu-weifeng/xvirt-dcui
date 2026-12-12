@@ -340,7 +340,6 @@ impl ApiBackend for FerrovirtClient {
             .http
             .post(self.url("/api/auth/login"))
             .json(&json!({
-                "type": "pam",
                 "username": username,
                 "password": password,
             }))
@@ -471,9 +470,9 @@ impl ApiBackend for FerrovirtClient {
                         .unwrap_or_default()
                         .into_iter()
                         .map(|s| SessionItem {
-                            username: str_field(&s, &["username", "user"]),
-                            auth_type: str_field(&s, &["auth_type", "type"]),
-                            created_at: str_field(&s, &["login_time", "created_at"]),
+                            username: str_field(&s, &["username", "user", "principal"]),
+                            auth_type: str_field(&s, &["auth_type", "type", "client"]),
+                            created_at: str_field(&s, &["login_time", "created_at", "last_active"]),
                         })
                         .collect();
                 }

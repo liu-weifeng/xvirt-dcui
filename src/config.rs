@@ -59,10 +59,24 @@ pub struct AppConfig {
     pub refresh_secs: u64,
     pub request_timeout_secs: u64,
     pub insecure_tls: bool,
-    pub default_username: String,
+    pub default_username: Option<String>,
 }
 
 impl AppConfig {
+    pub fn resolved_default_username(&self, mode: NodeMode) -> String {
+        if let Some(u) = self
+            .default_username
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return u.to_string();
+        }
+        match mode {
+            NodeMode::Management => "admin".to_string(),
+            NodeMode::Compute => "root".to_string(),
+        }
+    }
     pub fn load(args: &CliArgs) -> Result<Self> {
         let file_cfg = if args.config.exists() {
             match fs::read_to_string(&args.config)
@@ -116,7 +130,8 @@ impl AppConfig {
             insecure_tls: file_cfg.insecure_tls.unwrap_or(true),
             default_username: file_cfg
                 .default_username
-                .unwrap_or_else(|| "root".to_string()),
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
         })
     }
 }

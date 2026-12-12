@@ -83,6 +83,12 @@ pub fn menu_for_mode(mode: NodeMode) -> Vec<MenuItem> {
         ],
         NodeMode::Management => vec![
             MenuItem {
+                action: MenuAction::ConfigurePassword,
+                title: "Configure Password",
+                subtitle: "Change management center admin password",
+                description: "Update the password of the currently signed-in center administrator account (admin) via POST /api/auth/password.",
+            },
+            MenuItem {
                 action: MenuAction::ConfigureManagementNetwork,
                 title: "Configure Management Network",
                 subtitle: "Management node IPv4, gateway, and DNS",

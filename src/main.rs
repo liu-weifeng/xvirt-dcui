@@ -132,8 +132,17 @@ mod tests {
             refresh_secs: 5,
             request_timeout_secs: 10,
             insecure_tls: true,
-            default_username: "root".into(),
+            default_username: None,
         };
+
+        assert_eq!(test_cfg.resolved_default_username(NodeMode::Management), "admin");
+        assert_eq!(test_cfg.resolved_default_username(NodeMode::Compute), "root");
+        assert!(
+            crate::app::menu::menu_for_mode(NodeMode::Management)
+                .iter()
+                .any(|m| m.action == MenuAction::ConfigurePassword),
+            "management DCUI menu must expose ConfigurePassword"
+        );
 
         for mode in [NodeMode::Compute, NodeMode::Management] {
             let backend = MockBackend::new(mode);
