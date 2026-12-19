@@ -39,6 +39,14 @@ pub enum Modal {
 pub enum ConfirmAction {
     RestartManagementNetwork,
     ForceUnenroll,
+    ShutdownSystem,
+    RebootSystem,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthTarget {
+    CustomizationMenu,
+    PowerModal,
 }
 
 #[derive(Debug, Clone)]
@@ -47,6 +55,7 @@ pub struct AuthForm {
     pub password: String,
     pub active_field: usize, // 0 = username, 1 = password
     pub error: Option<String>,
+    pub target: AuthTarget,
 }
 
 #[derive(Debug, Clone, Default)]

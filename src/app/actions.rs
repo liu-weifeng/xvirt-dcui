@@ -2,7 +2,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::api::{ApiBackend, PowerAction};
 use crate::app::menu::MenuAction;
-use crate::app::{App, AuthForm, ConfirmAction, Modal, NetworkForm, PasswordForm, Screen};
+use crate::app::{App, AuthForm, AuthTarget, ConfirmAction, Modal, NetworkForm, PasswordForm, Screen};
 
 pub fn handle_key(app: &mut App, backend: &mut dyn ApiBackend, key: KeyEvent) {
     // Ctrl+C exits unless kiosk mode is enabled.
@@ -26,25 +26,53 @@ pub fn handle_key(app: &mut App, backend: &mut dyn ApiBackend, key: KeyEvent) {
     }
 }
 
+fn open_auth_modal(app: &mut App, target: AuthTarget) {
+    app.modal = Some(Modal::Auth(AuthForm {
+        username: app.config.resolved_default_username(app.mode),
+        password: String::new(),
+        active_field: 1,
+        error: None,
+        target,
+    }));
+}
+
+fn open_power_confirm(app: &mut App, action: PowerAction) {
+    match action {
+        PowerAction::Shutdown => {
+            app.modal = Some(Modal::Confirm {
+                title: "Shut Down System".into(),
+                body: "Are you sure you want to shut down this system?\nRunning services and active connections will be stopped.".into(),
+                action: ConfirmAction::ShutdownSystem,
+            });
+        }
+        PowerAction::Reboot => {
+            app.modal = Some(Modal::Confirm {
+                title: "Restart System".into(),
+                body: "Are you sure you want to restart this system?\nRunning services and active connections will be interrupted.".into(),
+                action: ConfirmAction::RebootSystem,
+            });
+        }
+    }
+}
+
 fn handle_main_status_key(app: &mut App, backend: &mut dyn ApiBackend, key: KeyEvent) {
     match key.code {
         KeyCode::F(2) => {
             if backend.is_authenticated() {
                 app.screen = Screen::CustomizationMenu;
             } else {
-                app.modal = Some(Modal::Auth(AuthForm {
-                    username: app.config.resolved_default_username(app.mode),
-                    password: String::new(),
-                    active_field: 1,
-                    error: None,
-                }));
+                open_auth_modal(app, AuthTarget::CustomizationMenu);
             }
         }
         KeyCode::F(5) | KeyCode::Char('r') => {
             app.refresh(backend);
         }
         KeyCode::F(12) => {
-            app.modal = Some(Modal::Power);
+            if backend.is_authenticated() {
+                app.modal = Some(Modal::Power);
+            } else {
+                open_auth_modal(app, AuthTarget::PowerModal);
+            }
         }
         KeyCode::Char('q') if !app.config.kiosk => {
             app.should_quit = true;
@@ -74,6 +102,9 @@ fn handle_menu_key(app: &mut App, backend: &mut dyn ApiBackend, key: KeyEvent) {
         KeyCode::F(5) | KeyCode::Char('r') => {
             app.refresh(backend);
         }
+        KeyCode::F(12) => {
+            app.modal = Some(Modal::Power);
+        }
         KeyCode::Enter => {
             if let Some(item) = app.selected_menu().cloned() {
                 enter_menu_action(app, backend, item.action);
@@ -101,6 +132,12 @@ fn enter_menu_action(app: &mut App, backend: &mut dyn ApiBackend, action: MenuAc
                 body: "Reload management network and trigger local host sync?\nThis may briefly interrupt active remote connections.".into(),
                 action: ConfirmAction::RestartManagementNetwork,
             });
+        }
+        MenuAction::RebootSystem => {
+            open_power_confirm(app, PowerAction::Reboot);
+        }
+        MenuAction::ShutdownSystem => {
+            open_power_confirm(app, PowerAction::Shutdown);
         }
         _ => {
             app.refresh(backend);
@@ -344,7 +381,14 @@ fn handle_modal_key(app: &mut App, backend: &mut dyn ApiBackend, key: KeyEvent) 
             KeyCode::Enter => match backend.login(&form.username, &form.password) {
                 Ok(()) => {
                     app.refresh(backend);
-                    app.screen = Screen::CustomizationMenu;
+                    match form.target {
+                        AuthTarget::CustomizationMenu => {
+                            app.screen = Screen::CustomizationMenu;
+                        }
+                        AuthTarget::PowerModal => {
+                            app.modal = Some(Modal::Power);
+                        }
+                    }
                 }
                 Err(e) => {
                     form.password.clear();
@@ -355,18 +399,16 @@ fn handle_modal_key(app: &mut App, backend: &mut dyn ApiBackend, key: KeyEvent) 
             _ => app.modal = Some(Modal::Auth(form)),
         },
         Modal::Power => match key.code {
-            KeyCode::Esc => {}
-            KeyCode::F(2) | KeyCode::Char('s') | KeyCode::Char('S') => {
-                match backend.power_action(PowerAction::Shutdown) {
-                    Ok(msg) => app.show_notice("Shut Down", msg, false),
-                    Err(e) => app.show_notice("Shut Down Failed", e.to_string(), true),
+            KeyCode::Esc => {
+                if app.screen == Screen::MainStatus {
+                    backend.logout();
                 }
             }
+            KeyCode::F(2) | KeyCode::Char('s') | KeyCode::Char('S') => {
+                open_power_confirm(app, PowerAction::Shutdown);
+            }
             KeyCode::F(11) | KeyCode::Char('r') | KeyCode::Char('R') => {
-                match backend.power_action(PowerAction::Reboot) {
-                    Ok(msg) => app.show_notice("Restart", msg, false),
-                    Err(e) => app.show_notice("Restart Failed", e.to_string(), true),
-                }
+                open_power_confirm(app, PowerAction::Reboot);
             }
             _ => app.modal = Some(Modal::Power),
         },
@@ -375,7 +417,11 @@ fn handle_modal_key(app: &mut App, backend: &mut dyn ApiBackend, key: KeyEvent) 
             body,
             action,
         } => match key.code {
-            KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {}
+            KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {
+                if app.screen == Screen::MainStatus {
+                    backend.logout();
+                }
+            }
             KeyCode::Enter | KeyCode::Char('y') | KeyCode::Char('Y') => match action {
                 ConfirmAction::RestartManagementNetwork => {
                     let host_id = app
@@ -399,6 +445,14 @@ fn handle_modal_key(app: &mut App, backend: &mut dyn ApiBackend, key: KeyEvent) 
                     }
                     Err(e) => app.show_notice("Unenroll Failed", e.to_string(), true),
                 },
+                ConfirmAction::ShutdownSystem => match backend.power_action(PowerAction::Shutdown) {
+                    Ok(msg) => app.show_notice("Shut Down", msg, false),
+                    Err(e) => app.show_notice("Shut Down Failed", e.to_string(), true),
+                },
+                ConfirmAction::RebootSystem => match backend.power_action(PowerAction::Reboot) {
+                    Ok(msg) => app.show_notice("Restart", msg, false),
+                    Err(e) => app.show_notice("Restart Failed", e.to_string(), true),
+                },
             },
             _ => {
                 app.modal = Some(Modal::Confirm {
@@ -409,7 +463,11 @@ fn handle_modal_key(app: &mut App, backend: &mut dyn ApiBackend, key: KeyEvent) 
             }
         },
         Modal::Notice { .. } => {
-            if !matches!(key.code, KeyCode::Enter | KeyCode::Esc | KeyCode::Char(' ')) {
+            if matches!(key.code, KeyCode::Enter | KeyCode::Esc | KeyCode::Char(' ')) {
+                if app.screen == Screen::MainStatus {
+                    backend.logout();
+                }
+            } else {
                 app.modal = Some(modal);
             }
         }

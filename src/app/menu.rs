@@ -9,6 +9,8 @@ pub enum MenuAction {
     TestManagementNetwork,
     ViewSystemLogs,
     ViewSupportInfo,
+    RebootSystem,
+    ShutdownSystem,
     // Compute-only
     RestartManagementNetwork,
     ConfigureEnrollment,
@@ -80,6 +82,18 @@ pub fn menu_for_mode(mode: NodeMode) -> Vec<MenuItem> {
                 subtitle: "Version, build number, and API endpoint",
                 description: "Display node role, FerroStack version, build identifier, hostname, and REST API endpoint details.",
             },
+            MenuItem {
+                action: MenuAction::RebootSystem,
+                title: "Restart System",
+                subtitle: "Gracefully restart this host",
+                description: "Gracefully restart this compute node via POST /api/sys/power (reboot). Requires confirmation before executing.",
+            },
+            MenuItem {
+                action: MenuAction::ShutdownSystem,
+                title: "Shut Down System",
+                subtitle: "Gracefully power off this host",
+                description: "Gracefully shut down this compute node via POST /api/sys/power (shutdown). Requires confirmation before executing.",
+            },
         ],
         NodeMode::Management => vec![
             MenuItem {
@@ -135,6 +149,18 @@ pub fn menu_for_mode(mode: NodeMode) -> Vec<MenuItem> {
                 title: "View Support Information",
                 subtitle: "Management center version and support details",
                 description: "Display management center version, build identifier, REST API endpoint, and node mode details.",
+            },
+            MenuItem {
+                action: MenuAction::RebootSystem,
+                title: "Restart System",
+                subtitle: "Gracefully restart management center node",
+                description: "Gracefully restart this management center node via POST /api/sys/power (reboot). Requires confirmation before executing.",
+            },
+            MenuItem {
+                action: MenuAction::ShutdownSystem,
+                title: "Shut Down System",
+                subtitle: "Gracefully power off management center node",
+                description: "Gracefully shut down this management center node via POST /api/sys/power (shutdown). Requires confirmation before executing.",
             },
         ],
     }

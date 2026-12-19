@@ -142,7 +142,9 @@ pub fn render_subpage(frame: &mut Frame, area: Rect, app: &App, action: MenuActi
         MenuAction::RecentTasks => render_tasks(frame, content_area, app),
         MenuAction::ViewSystemLogs => render_logs(frame, content_area, app),
         MenuAction::ViewSupportInfo => render_support(frame, content_area, app),
-        MenuAction::RestartManagementNetwork => {}
+        MenuAction::RestartManagementNetwork
+        | MenuAction::RebootSystem
+        | MenuAction::ShutdownSystem => {}
     }
 }
 

@@ -562,16 +562,35 @@ impl ApiBackend for FerrovirtClient {
     }
 
     fn power_action(&self, action: PowerAction) -> Result<String> {
-        let act = match action {
-            PowerAction::Shutdown => "shutdown",
-            PowerAction::Reboot => "reboot",
+        if !self.is_authenticated() {
+            return Err(anyhow!("Authentication required before executing power operations."));
+        }
+        let (act, verb) = match action {
+            PowerAction::Shutdown => ("shutdown", "poweroff"),
+            PowerAction::Reboot => ("reboot", "reboot"),
         };
-        let res = self.post_json("/api/sys/power", Some(json!({ "action": act })), true);
-        match res {
+        match self.post_json("/api/sys/power", Some(json!({ "action": act })), true) {
             Ok(_) => Ok(format!("System {act} command dispatched.")),
-            Err(e) => Err(anyhow!(
-                "Backend /api/sys/power endpoint unavailable or failed: {e}"
-            )),
+            Err(e) => {
+                // Local fallback only when already authenticated against localhost and an older
+                // ferrovirt instance returns 404 for /api/sys/power.
+                if self.is_local_endpoint() && e.to_string().contains("HTTP 404") {
+                    let out = Command::new("systemctl")
+                        .args([verb, "--no-block"])
+                        .output()
+                        .with_context(|| format!("failed to invoke systemctl {verb}"))?;
+                    if out.status.success() {
+                        return Ok(format!("System {act} initiated locally via systemctl."));
+                    }
+                    let stderr = String::from_utf8_lossy(&out.stderr);
+                    return Err(anyhow!(
+                        "Local systemctl {verb} failed ({}): {}",
+                        out.status,
+                        stderr.trim()
+                    ));
+                }
+                Err(anyhow!("System {act} failed: {e}"))
+            }
         }
     }
 }

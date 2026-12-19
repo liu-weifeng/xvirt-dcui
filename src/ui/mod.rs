@@ -73,13 +73,15 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &App) {
         }
         Screen::CustomizationMenu => Line::from(vec![
             Span::styled(" <Up/Down> ", theme::key_hint()),
-            Span::styled("Select   ", theme::footer_bar()),
+            Span::styled("Select  ", theme::footer_bar()),
             Span::styled("<Enter> ", theme::key_hint()),
-            Span::styled("Open   ", theme::footer_bar()),
+            Span::styled("Open  ", theme::footer_bar()),
             Span::styled("<F5> ", theme::key_hint()),
-            Span::styled("Refresh   ", theme::footer_bar()),
+            Span::styled("Refresh  ", theme::footer_bar()),
+            Span::styled("<F12> ", theme::key_hint()),
+            Span::styled("Power  ", theme::footer_bar()),
             Span::styled("<Esc> ", theme::key_hint()),
-            Span::styled("Log Out / Back", theme::footer_bar()),
+            Span::styled("Log Out", theme::footer_bar()),
         ]),
         Screen::SubPage(_) => Line::from(vec![
             Span::styled(" <Tab/Up/Down> ", theme::key_hint()),

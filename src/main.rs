@@ -232,4 +232,127 @@ mod tests {
         assert_eq!(api_ports[0].dns, "223.5.5.5");
         assert!(api_ports[0].dhcp);
     }
+
+    #[test]
+    fn f2_menu_exposes_power_items_and_f12_enforces_auth_and_confirm() {
+        use crate::app::menu::MenuAction;
+        use crate::app::{AuthTarget, ConfirmAction, Modal, Screen};
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let key = |code: KeyCode| KeyEvent::new(code, KeyModifiers::NONE);
+        let test_cfg = AppConfig {
+            api_url: "http://127.0.0.1:8080".into(),
+            mode_override: None,
+            mock: true,
+            kiosk: false,
+            refresh_secs: 5,
+            request_timeout_secs: 10,
+            insecure_tls: true,
+            default_username: None,
+        };
+
+        for mode in [NodeMode::Compute, NodeMode::Management] {
+            let items = crate::app::menu::menu_for_mode(mode);
+            assert!(
+                items.iter().any(|m| m.action == MenuAction::RebootSystem),
+                "{mode:?} F2 menu missing Restart System"
+            );
+            assert!(
+                items.iter().any(|m| m.action == MenuAction::ShutdownSystem),
+                "{mode:?} F2 menu missing Shut Down System"
+            );
+
+            // 1. MainStatus <F12> while logged out must prompt Auth(PowerModal), then Power, then Confirm
+            let mut backend = MockBackend::new(mode);
+            let mut app = App::new(test_cfg.clone(), mode, &backend);
+            actions::handle_key(&mut app, &mut backend, key(KeyCode::F(12)));
+            match &app.modal {
+                Some(Modal::Auth(f)) => assert_eq!(f.target, AuthTarget::PowerModal),
+                other => panic!("expected Auth(PowerModal) on unauthenticated F12, got {other:?}"),
+            }
+            // Enter password and submit -> should open Modal::Power
+            actions::handle_key(&mut app, &mut backend, key(KeyCode::Char('o')));
+            actions::handle_key(&mut app, &mut backend, key(KeyCode::Char('k')));
+            actions::handle_key(&mut app, &mut backend, key(KeyCode::Enter));
+            assert!(matches!(app.modal, Some(Modal::Power)));
+            assert!(backend.is_authenticated());
+
+            // Press 's' in Power modal -> Confirm(ShutdownSystem)
+            actions::handle_key(&mut app, &mut backend, key(KeyCode::Char('s')));
+            assert!(matches!(
+                app.modal,
+                Some(Modal::Confirm {
+                    action: ConfirmAction::ShutdownSystem,
+                    ..
+                })
+            ));
+            // Cancel on MainStatus must log out so session is not left open
+            actions::handle_key(&mut app, &mut backend, key(KeyCode::Esc));
+            assert!(app.modal.is_none());
+            assert!(!backend.is_authenticated());
+
+            // 2. <F2> login -> CustomizationMenu -> select Shut Down System -> Confirm -> Execute
+            actions::handle_key(&mut app, &mut backend, key(KeyCode::F(2)));
+            actions::handle_key(&mut app, &mut backend, key(KeyCode::Char('o')));
+            actions::handle_key(&mut app, &mut backend, key(KeyCode::Enter));
+            assert_eq!(app.screen, Screen::CustomizationMenu);
+            assert!(backend.is_authenticated());
+
+            let shut_idx = app
+                .menu_items
+                .iter()
+                .position(|m| m.action == MenuAction::ShutdownSystem)
+                .unwrap();
+            app.menu_index = shut_idx;
+            actions::handle_key(&mut app, &mut backend, key(KeyCode::Enter));
+            assert!(matches!(
+                app.modal,
+                Some(Modal::Confirm {
+                    action: ConfirmAction::ShutdownSystem,
+                    ..
+                })
+            ));
+            actions::handle_key(&mut app, &mut backend, key(KeyCode::Enter));
+            match &app.modal {
+                Some(Modal::Notice {
+                    title,
+                    body,
+                    is_error,
+                }) => {
+                    assert_eq!(title, "Shut Down");
+                    assert!(!is_error);
+                    assert!(body.contains("shutdown"));
+                }
+                other => panic!("expected success Notice after shutdown confirm, got {other:?}"),
+            }
+            // Dismiss notice while in CustomizationMenu stays authenticated
+            actions::handle_key(&mut app, &mut backend, key(KeyCode::Enter));
+            assert!(backend.is_authenticated());
+
+            // 3. <F12> inside CustomizationMenu opens Modal::Power -> 'r' -> Confirm(RebootSystem) -> Execute
+            actions::handle_key(&mut app, &mut backend, key(KeyCode::F(12)));
+            assert!(matches!(app.modal, Some(Modal::Power)));
+            actions::handle_key(&mut app, &mut backend, key(KeyCode::Char('r')));
+            assert!(matches!(
+                app.modal,
+                Some(Modal::Confirm {
+                    action: ConfirmAction::RebootSystem,
+                    ..
+                })
+            ));
+            actions::handle_key(&mut app, &mut backend, key(KeyCode::Char('y')));
+            match &app.modal {
+                Some(Modal::Notice {
+                    title,
+                    body,
+                    is_error,
+                }) => {
+                    assert_eq!(title, "Restart");
+                    assert!(!is_error);
+                    assert!(body.contains("reboot"));
+                }
+                other => panic!("expected success Notice after reboot confirm, got {other:?}"),
+            }
+        }
+    }
 }

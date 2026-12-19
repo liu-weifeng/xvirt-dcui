@@ -337,6 +337,9 @@ impl ApiBackend for MockBackend {
     }
 
     fn power_action(&self, action: PowerAction) -> Result<String> {
+        if !self.authed {
+            return Err(anyhow!("Authentication required before executing power operations."));
+        }
         let label = match action {
             PowerAction::Shutdown => "shutdown",
             PowerAction::Reboot => "reboot",
